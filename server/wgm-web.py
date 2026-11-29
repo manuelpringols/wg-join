@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """wgm-web: riscatta un invito wgm dal browser.
 
-Ascolta solo su 127.0.0.1: davanti c'e' Caddy, che fa HTTPS. Unica rotta:
+Non e' esposto su internet: davanti c'e' un reverse proxy (Caddy) che fa HTTPS
+e gli inoltra le richieste. Rotte:
 
-    POST /redeem   token=CODICE&format=ios|macos|conf|qr
+    GET  /, /app.js, /style.css   la pagina (file in WGM_WEB_ROOT)
+    POST /redeem                  token=CODICE&format=ios|macos|conf|qr
 
 Il codice arriva nel corpo della richiesta (nel link sta dopo il #, che il
 browser non invia mai al server), quindi non finisce in nessun log. Il servizio
@@ -23,7 +25,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 BIN = os.environ.get("WGM_BIN", "/usr/local/bin/wgm")
+LISTEN = os.environ.get("WGM_WEB_LISTEN", "127.0.0.1")
 PORT = int(os.environ.get("WGM_WEB_PORT", "8099"))
+ROOT = os.environ.get("WGM_WEB_ROOT", "/var/www/wgm")
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
 TUNNEL = os.environ.get("WGM_TUNNEL_NAME", "NetServer")
 FILE_NAME = re.sub(r"[^A-Za-z0-9_-]", "", TUNNEL).lower() or "wireguard"
 TOKEN_RE = re.compile(r"[A-Z2-9]{26}")
@@ -164,7 +174,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.send(404, "text/plain; charset=utf-8", "not found\n")
+        item = STATIC.get(self.path.split("?", 1)[0])
+        if not item:
+            return self.send(404, "text/plain; charset=utf-8", "not found\n")
+        try:
+            with open(os.path.join(ROOT, item[0]), "rb") as f:
+                data = f.read()
+        except OSError:
+            return self.send(500, "text/plain; charset=utf-8", "error\n")
+        self.send(200, item[1], data)
 
     def do_POST(self):
         if self.path != "/redeem":
@@ -217,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     syslog.openlog("wgm-web", 0, syslog.LOG_AUTH)
     ThreadingHTTPServer.daemon_threads = True
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv = ThreadingHTTPServer((LISTEN, PORT), Handler)
     srv.serve_forever()
 
 
