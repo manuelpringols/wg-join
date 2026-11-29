@@ -21,6 +21,7 @@ Ogni codice vale una volta sola: lo garantisce wgm.
 
 import base64
 import html
+import io
 import os
 import re
 import secrets
@@ -29,6 +30,7 @@ import syslog
 import threading
 import time
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -43,7 +45,10 @@ STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 TUNNEL = os.environ.get("WGM_TUNNEL_NAME", "NetServer")
+FULL_TUNNEL = os.environ.get("WGM_FULL_NAME", TUNNEL + " Germania")
 FILE_NAME = re.sub(r"[^A-Za-z0-9_-]", "", TUNNEL).lower() or "wireguard"
+FULL_FILE = FILE_NAME + "-" + os.environ.get("WGM_FULL_SUFFIX", "de")
+FULL_MARK = "### wgm: variante full tunnel ###"
 TOKEN_RE = re.compile(r"[A-Z2-9]{26}")
 FORMATS = ("ios", "macos", "conf", "qr")
 MAX_BODY = 2048
@@ -100,32 +105,10 @@ def page(title, body):
 """
 
 
-def mobileconfig(conf, platform):
-    """Profilo di configurazione Apple che installa il tunnel nell'app WireGuard.
-
-    Formato: MOBILECONFIG.md del progetto wireguard-apple.
-    """
+def tunnel_payload(name, conf, sub, ident):
     m = re.search(r"^Endpoint\s*=\s*(\S+)", conf, re.M)
-    remote = m.group(1) if m else TUNNEL
-    sub = "com.wireguard.ios" if platform == "ios" else "com.wireguard.macos"
-    ident = "it.wgm." + FILE_NAME
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>PayloadDisplayName</key>
-	<string>{esc(TUNNEL)} (WireGuard)</string>
-	<key>PayloadType</key>
-	<string>Configuration</string>
-	<key>PayloadVersion</key>
-	<integer>1</integer>
-	<key>PayloadIdentifier</key>
-	<string>{ident}</string>
-	<key>PayloadUUID</key>
-	<string>{str(uuid.uuid4()).upper()}</string>
-	<key>PayloadContent</key>
-	<array>
-		<dict>
+    remote = m.group(1) if m else name
+    return f"""		<dict>
 			<key>PayloadDisplayName</key>
 			<string>VPN</string>
 			<key>PayloadType</key>
@@ -133,11 +116,11 @@ def mobileconfig(conf, platform):
 			<key>PayloadVersion</key>
 			<integer>1</integer>
 			<key>PayloadIdentifier</key>
-			<string>{ident}.tunnel</string>
+			<string>{ident}</string>
 			<key>PayloadUUID</key>
 			<string>{str(uuid.uuid4()).upper()}</string>
 			<key>UserDefinedName</key>
-			<string>{esc(TUNNEL)}</string>
+			<string>{esc(name)}</string>
 			<key>VPNType</key>
 			<string>VPN</string>
 			<key>VPNSubType</key>
@@ -155,27 +138,78 @@ def mobileconfig(conf, platform):
 				<string>Password</string>
 			</dict>
 		</dict>
-	</array>
+"""
+
+
+def mobileconfig(tunnels, platform):
+    """Profilo di configurazione Apple: un tunnel nell'app WireGuard per ogni
+    elemento di tunnels [(nome, conf)]. Formato: MOBILECONFIG.md di wireguard-apple.
+    """
+    sub = "com.wireguard.ios" if platform == "ios" else "com.wireguard.macos"
+    ident = "it.wgm." + FILE_NAME
+    payloads = "".join(
+        tunnel_payload(name, conf, sub, f"{ident}.tunnel{i}")
+        for i, (name, conf) in enumerate(tunnels)
+    )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadDisplayName</key>
+	<string>{esc(TUNNEL)} (WireGuard)</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>{ident}</string>
+	<key>PayloadUUID</key>
+	<string>{str(uuid.uuid4()).upper()}</string>
+	<key>PayloadContent</key>
+	<array>
+{payloads}	</array>
 </dict>
 </plist>
 """
 
 
-def qr_page(conf):
+def zip_confs(files):
+    """Archivio .zip con piu' file .conf: le app WireGuard (Android, Windows,
+    macOS) lo importano in un colpo solo."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for fname, conf in files:
+            z.writestr(fname, conf)
+    return buf.getvalue()
+
+
+def qr_img(conf):
     svg = subprocess.run(
         ["qrencode", "-t", "SVG", "-m", "2", "-o", "-"],
         input=conf.encode(), capture_output=True, check=True, timeout=10,
     ).stdout
-    img = "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
-    dl = "data:application/octet-stream;base64," + base64.b64encode(conf.encode()).decode()
+    return "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
+
+
+def qr_page(tunnels):
+    blocks = []
+    for i, (name, conf, fname, desc) in enumerate(tunnels, 1):
+        dl = "data:application/octet-stream;base64," + base64.b64encode(conf.encode()).decode()
+        num = f"{i}. " if len(tunnels) > 1 else ""
+        blocks.append(f"""
+<h2>{num}{esc(name)}</h2>
+<p class="small">{esc(desc)}</p>
+<p class="qr"><img src="{qr_img(conf)}" alt="QR code del tunnel {esc(name)}"></p>
+<p class="small"><a href="{dl}" download="{fname}">Scarica invece il file {fname}</a></p>
+""")
+    many = len(tunnels) > 1
     return page("QR code WireGuard", f"""
 <h1>Inquadra con il telefono</h1>
 <p>Nell'app WireGuard: <b>+</b> &gt; <b>Crea da codice QR</b> (iPhone) oppure
-<b>Scansiona da codice QR</b> (Android), e chiama il tunnel <b>{esc(TUNNEL)}</b>.</p>
-<p class="qr"><img src="{img}" alt="QR code della configurazione"></p>
-<p class="warn">Questo QR contiene la chiave privata del dispositivo: chiudi la
+<b>Scansiona da codice QR</b> (Android){" per ogni QR qui sotto, dando al tunnel il nome indicato" if many else ", e chiama il tunnel come indicato"}.</p>
+{"".join(blocks)}
+<p class="warn">Questi QR contengono la chiave privata del dispositivo: chiudi la
 pagina appena hai finito. Il link non funziona piu', quindi ricaricare non serve.</p>
-<p class="small"><a href="{dl}" download="{FILE_NAME}.conf">Scarica invece il file {FILE_NAME}.conf</a></p>
 """)
 
 
@@ -258,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
         if TOKEN_RE.fullmatch(token):
             try:
                 r = subprocess.run(
-                    ["sudo", "-n", BIN, "redeem", token],
+                    ["sudo", "-n", BIN, "redeem", token, "both"],
                     capture_output=True, text=True, timeout=60,
                 )
                 if r.returncode == 0 and "[Interface]" in r.stdout and "PrivateKey" in r.stdout:
@@ -274,16 +308,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, "text/html; charset=utf-8", ERROR_PAGE)
 
         syslog.syslog(syslog.LOG_INFO, f"invito riscattato da {ip} (formato {fmt})")
+        # wgm redeem ... both: conf normale, poi (se attivo) la variante full tunnel
+        split, _, full = conf.partition(FULL_MARK + "\n")
+        split, full = split.strip() + "\n", full.strip()
+        tunnels = [(TUNNEL, split, FILE_NAME + ".conf",
+                    "Solo il traffico verso il server passa dalla VPN.")]
+        if full:
+            tunnels.append((FULL_TUNNEL, full + "\n", FULL_FILE + ".conf",
+                            "Tutto il traffico passa dal server: navighi con il suo IP."))
+
         if fmt == "qr":
-            return self.send(200, "text/html; charset=utf-8", qr_page(conf))
+            return self.send(200, "text/html; charset=utf-8", qr_page(tunnels))
         if fmt in ("ios", "macos"):
             did = dl_put(
-                "application/x-apple-aspen-config", mobileconfig(conf, fmt).encode(),
+                "application/x-apple-aspen-config",
+                mobileconfig([(t[0], t[1]) for t in tunnels], fmt).encode(),
                 [("Content-Disposition", f'attachment; filename="{TUNNEL}.mobileconfig"')],
+            )
+        elif len(tunnels) > 1:
+            did = dl_put(
+                "application/zip", zip_confs([(t[2], t[1]) for t in tunnels]),
+                [("Content-Disposition", f'attachment; filename="{FILE_NAME}.zip"')],
             )
         else:
             did = dl_put(
-                "application/octet-stream", conf.encode(),
+                "application/octet-stream", split.encode(),
                 [("Content-Disposition", f'attachment; filename="{FILE_NAME}.conf"')],
             )
         # 303: il browser segue il redirect con una GET (il codice resta nel POST)

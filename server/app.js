@@ -23,8 +23,8 @@
       button: "Aggiungi a WireGuard (iPhone / iPad)",
       hint: "Safari scarica un profilo di configurazione.",
       after: "Tocca Consenti quando Safari chiede di scaricare il profilo. Poi apri " +
-        "Impostazioni > Profilo scaricato > Installa. Infine apri una volta l'app WireGuard " +
-        "e attiva il tunnel NetServer."
+        "Impostazioni > Profilo scaricato > Installa. Infine apri una volta l'app WireGuard: " +
+        "trovi i tunnel NetServer e NetServer Germania."
     },
     macos: {
       store: "https://apps.apple.com/app/wireguard/id1451685025",
@@ -33,32 +33,34 @@
       after: "Apri il file NetServer.mobileconfig appena scaricato (doppio clic). Poi vai in " +
         "Impostazioni di Sistema > Generali > Gestione dispositivi (sui macOS meno recenti: " +
         "Privacy e sicurezza > Profili), seleziona il profilo e premi Installa. Apri l'app " +
-        "WireGuard e attiva NetServer. Alla fine cancella il file scaricato: contiene la tua chiave privata."
+        "WireGuard: trovi i tunnel NetServer e NetServer Germania. Alla fine cancella il file " +
+        "scaricato: contiene la tua chiave privata."
     },
     android: {
       store: "https://play.google.com/store/apps/details?id=com.wireguard.android",
       button: "Scarica la configurazione (Android)",
-      hint: "Viene scaricato il file netserver.conf.",
-      after: "Apri l'app WireGuard, tocca + > Importa da file o archivio e scegli netserver.conf " +
-        "dalla cartella Download. Poi attiva il tunnel e cancella il file scaricato."
+      hint: "Viene scaricato il file netserver.zip.",
+      after: "Apri l'app WireGuard, tocca + > Importa da file o archivio e scegli netserver.zip " +
+        "dalla cartella Download: compaiono i tunnel netserver e netserver-de. Poi cancella il file scaricato."
     },
     windows: {
       store: "https://www.wireguard.com/install/",
       button: "Scarica la configurazione (Windows)",
-      hint: "Viene scaricato il file netserver.conf.",
-      after: "Apri WireGuard, premi Importa tunnel da file e scegli netserver.conf dalla cartella " +
-        "Download. Premi Attiva, poi cancella il file scaricato: contiene la tua chiave privata."
+      hint: "Viene scaricato il file netserver.zip.",
+      after: "Apri WireGuard, premi Importa tunnel da file e scegli netserver.zip dalla cartella " +
+        "Download: compaiono i tunnel netserver e netserver-de. Poi cancella il file scaricato: " +
+        "contiene la tua chiave privata."
     },
     conf: {
       store: "https://www.wireguard.com/install/",
-      button: "Scarica la configurazione (.conf)",
-      hint: "Viene scaricato il file netserver.conf.",
-      after: "Importa netserver.conf: con NetworkManager 'nmcli connection import type wireguard " +
-        "file netserver.conf', altrimenti copialo in /etc/wireguard/ e usa 'wg-quick up netserver'. " +
-        "Poi cancella il file scaricato."
+      button: "Scarica la configurazione (.zip)",
+      hint: "Viene scaricato il file netserver.zip con i due tunnel.",
+      after: "Estrai netserver.zip e importa i file: con NetworkManager 'nmcli connection import " +
+        "type wireguard file netserver.conf' (e netserver-de.conf), altrimenti copiali in " +
+        "/etc/wireguard/ e usa 'wg-quick up netserver'. Poi cancella i file."
     },
     qr: {
-      after: "Inquadra il QR code con l'app WireGuard del telefono, poi chiudi la pagina."
+      after: "Inquadra i QR code con l'app WireGuard del telefono, poi chiudi la pagina."
     }
   };
 
