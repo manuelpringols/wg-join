@@ -47,9 +47,11 @@
       store: "https://www.wireguard.com/install/",
       button: "Scarica la configurazione (Windows)",
       hint: "Viene scaricato il file netserver.zip.",
-      after: "Apri WireGuard, premi Importa tunnel da file e scegli netserver.zip dalla cartella " +
-        "Download: compaiono i tunnel netserver e netserver-de. Poi cancella il file scaricato: " +
-        "contiene la tua chiave privata."
+      after: "Due modi, scegli tu. Automatico: apri netserver.zip e fai doppio clic su " +
+        "installa-wireguard.bat, poi conferma le richieste di Windows (e' normale che chieda " +
+        "l'autorizzazione di amministratore): installa i tunnel e attiva netserver da solo. " +
+        "A mano: in WireGuard premi Importa tunnel da file e scegli netserver.zip. " +
+        "In entrambi i casi alla fine cancella netserver.zip: contiene la tua chiave privata."
     },
     conf: {
       store: "https://www.wireguard.com/install/",

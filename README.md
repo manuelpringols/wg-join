@@ -7,7 +7,9 @@ Chi gestisce il server lancia `sudo wgm invite NOME` e ti manda un **link**
 e segui la pagina. Funziona una volta sola e scade dopo pochi minuti.
 
 - **iPhone / iPad / Mac**: la pagina scarica un profilo di configurazione che aggiunge il tunnel all'app WireGuard.
-- **Android / Windows / Linux**: scarica il file `.conf` da importare nell'app.
+- **Android / Windows / Linux**: scarica `netserver.zip` con i due tunnel (`netserver.conf`, `netserver-de.conf`)
+  da importare nell'app. Su Windows dentro lo zip c'e' anche `installa-wireguard.bat`: con un doppio clic
+  (e l'autorizzazione di amministratore) aggiunge i tunnel a WireGuard e attiva `netserver`, poi si cancella.
 - **QR code**: per aggiungere un telefono inquadrando lo schermo di un computer.
 
 La pagina e il servizio che la fa funzionare stanno in `server/` e si installano sul

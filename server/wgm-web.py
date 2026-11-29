@@ -197,6 +197,122 @@ def zip_confs(files):
     return buf.getvalue()
 
 
+# Installatore per Windows, messo nello .zip accanto ai .conf (le app WireGuard
+# ignorano i file che non finiscono in .conf). E' un .bat perche' basta un doppio
+# clic; dentro c'e' PowerShell. Usa il meccanismo documentato in
+# wireguard-windows/docs/enterprise.md: un .conf copiato in
+# %ProgramFiles%\WireGuard\Data\Configurations viene cifrato e aggiunto all'app;
+# il tunnel si attiva con 'wireguard /installtunnelservice <file>.conf.dpapi'.
+BAT_HEAD = r"""@echo off
+rem Installa nell'app WireGuard i tunnel della VPN (generato dalla pagina degli inviti).
+rem Contiene la chiave privata di questo dispositivo: a fine installazione si cancella da solo.
+fltmc >nul 2>&1 || (
+  echo Serve l'autorizzazione di amministratore: conferma nella finestra che si apre.
+  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  exit /b
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = [IO.File]::ReadAllText('%~f0'); iex $s.Substring($s.IndexOf('#' + 'POWERSHELL'))"
+echo.
+pause
+(goto) 2>nul & del "%~f0"
+"""
+
+PS_BODY = r"""#POWERSHELL (letto dalla riga powershell qui sopra: il .bat non arriva mai fin qui)
+$ErrorActionPreference = 'Continue'
+$Host.UI.RawUI.WindowTitle = 'Installazione VPN __TITLE__'
+$wg = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
+$dir = Join-Path $env:ProgramFiles 'WireGuard\Data\Configurations'
+$tunnels = @(
+__TUNNELS__
+)
+$main = $tunnels[0].Name
+
+Write-Host "Installazione dei tunnel VPN __TITLE__`n"
+if (-not (Test-Path $wg)) {
+  $r = Read-Host "WireGuard non e' installato. Lo installo con winget? [S/n]"
+  if ($r -notmatch '^(n|no)$' -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    winget install --id WireGuard.WireGuard -e
+  }
+  if (-not (Test-Path $wg)) {
+    Write-Host "Installa WireGuard da https://www.wireguard.com/install/ e poi rilancia questo file."
+    Start-Process 'https://www.wireguard.com/install/'
+    exit 1
+  }
+}
+
+# Il servizio manager di WireGuard e' quello che importa i file nella cartella
+$svc = Get-Service WireGuardManager -ErrorAction SilentlyContinue
+if (-not $svc) { & $wg /installmanagerservice; Start-Sleep -Seconds 3 }
+elseif ($svc.Status -ne 'Running') { Start-Service WireGuardManager; Start-Sleep -Seconds 2 }
+for ($i = 0; $i -lt 20 -and -not (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
+if (-not (Test-Path $dir)) {
+  Write-Host "Non trovo la cartella delle configurazioni di WireGuard: importa a mano i file .conf dello zip."
+  exit 1
+}
+
+$old = @($tunnels | Where-Object { Test-Path (Join-Path $dir ($_.Name + '.conf.dpapi')) })
+if ($old.Count) {
+  $names = ($old | ForEach-Object { $_.Name }) -join ', '
+  $r = Read-Host "In WireGuard esistono gia' i tunnel $names. Li sostituisco con quelli nuovi? [S/n]"
+  if ($r -match '^(n|no)$') { Write-Host 'Nessuna modifica.'; exit 1 }
+  foreach ($t in $old) {
+    if (Get-Service ('WireGuardTunnel$' + $t.Name) -ErrorAction SilentlyContinue) {
+      & $wg /uninstalltunnelservice $t.Name
+      Start-Sleep -Seconds 2
+    }
+    Remove-Item -Force (Join-Path $dir ($t.Name + '.conf.dpapi'))
+  }
+}
+
+Write-Host '==> Aggiungo i tunnel a WireGuard'
+$utf8 = New-Object Text.UTF8Encoding $false
+foreach ($t in $tunnels) {
+  [IO.File]::WriteAllText((Join-Path $dir ($t.Name + '.conf')), ($t.Conf -replace "`r?`n", "`r`n"), $utf8)
+}
+$enc = Join-Path $dir ($main + '.conf.dpapi')
+for ($i = 0; $i -lt 30 -and -not (Test-Path $enc); $i++) { Start-Sleep -Seconds 1 }
+if (-not (Test-Path $enc)) {
+  foreach ($t in $tunnels) { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir ($t.Name + '.conf')) }
+  Write-Host "WireGuard non ha preso le configurazioni: apri l'app WireGuard e importa a mano i file .conf dello zip."
+  exit 1
+}
+Start-Sleep -Seconds 2
+
+Write-Host "==> Attivo il tunnel $main"
+& $wg /installtunnelservice $enc
+Start-Sleep -Seconds 4
+__PING__
+Write-Host ''
+Write-Host "Fatto. Nell'app WireGuard trovi:"
+foreach ($t in $tunnels) { Write-Host ('  ' + $t.Name + ': ' + $t.Desc) }
+Write-Host 'Se ne attivi uno, disattiva l''altro. Cancella anche lo .zip scaricato: contiene la tua chiave privata.'
+Start-Process $wg
+"""
+
+
+def windows_installer(tunnels):
+    """tunnels: [(nome_file_senza_estensione, conf, descrizione)] -> .bat (CRLF, ASCII)"""
+    items = []
+    for name, conf, desc in tunnels:
+        # Here-string PowerShell: il testo non puo' contenere una riga che inizia con '@
+        assert "\n'@" not in conf
+        items.append(
+            f"  @{{ Name = '{name}'; Desc = '{desc.replace(chr(39), chr(39) * 2)}'; Conf = @'\n{conf.rstrip()}\n'@ }}"
+        )
+    m = re.search(r"^AllowedIPs\s*=\s*([0-9.]+)/32", tunnels[0][1], re.M)
+    ping = (
+        f"if (Test-Connection -ComputerName {m.group(1)} -Count 3 -Quiet) "
+        f"{{ Write-Host '    OK: il server {m.group(1)} risponde attraverso la VPN.' }} "
+        f"else {{ Write-Host '    {m.group(1)} non risponde: controlla nell''app WireGuard che il tunnel sia attivo.' }}"
+        if m else ""
+    )
+    body = (PS_BODY.replace("__TITLE__", TUNNEL)
+            .replace("__TUNNELS__", ",\n".join(items))
+            .replace("__PING__", ping))
+    text = BAT_HEAD + "\n" + body
+    return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii", "replace")
+
+
 def qr_img(conf):
     svg = subprocess.run(
         ["qrencode", "-t", "SVG", "-m", "2", "-o", "-"],
@@ -330,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
         if full:
             tunnels.append((FULL_TUNNEL, full + "\n", FULL_FILE + ".conf",
                             "Tutto il traffico passa dal server: navighi con il suo IP."))
+        win = [(t[2][:-5], t[1], "solo il traffico verso il server" if i == 0 else "tutto il traffico, con l'IP del server")
+               for i, t in enumerate(tunnels)]
 
         if fmt == "qr":
             return self.send(200, "text/html; charset=utf-8", qr_page(tunnels))
@@ -339,15 +457,13 @@ class Handler(BaseHTTPRequestHandler):
                 mobileconfig([(t[0], t[1]) for t in tunnels], fmt).encode(),
                 [("Content-Disposition", f'attachment; filename="{TUNNEL}.mobileconfig"')],
             )
-        elif len(tunnels) > 1:
-            did = dl_put(
-                "application/zip", zip_confs([(t[2], t[1]) for t in tunnels]),
-                [("Content-Disposition", f'attachment; filename="{FILE_NAME}.zip"')],
-            )
         else:
+            # .zip con i .conf (Android, Windows, Linux) e l'installatore per Windows
+            files = [(t[2], t[1]) for t in tunnels]
+            files.append(("installa-wireguard.bat", windows_installer(win)))
             did = dl_put(
-                "application/octet-stream", split.encode(),
-                [("Content-Disposition", f'attachment; filename="{FILE_NAME}.conf"')],
+                "application/zip", zip_confs(files),
+                [("Content-Disposition", f'attachment; filename="{FILE_NAME}.zip"')],
             )
         # 303: il browser segue il redirect con una GET (il codice resta nel POST)
         return self.send(303, "text/plain; charset=utf-8", "", [("Location", f"/dl/{did}")])
