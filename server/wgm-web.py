@@ -8,6 +8,14 @@ e gli inoltra le richieste. Rotte:
     POST /redeem                  token=CODICE&format=ios|macos|conf|qr
     GET  /dl/ID                   il file pronto (vedi sotto)
 
+Su una seconda porta (WGM_API_PORT, mai inoltrata dal reverse proxy) c'e'
+un'API interna per i programmi fidati, es. il bot Discord:
+
+    POST /api/invite   {"name": "..."}   header Authorization: Bearer SEGRETO
+                       -> {"url": "https://.../#CODICE", "minutes": 15}
+
+Il segreto sta in WGM_API_SECRET_FILE; se il file manca l'API resta spenta.
+
 Dopo il riscatto il file non viene restituito subito: si risponde con un
 redirect a /dl/ID, con ID casuale. Serve all'iPhone: quando l'utente tocca
 "Consenti", iOS riscarica il profilo con una GET, senza codice. Il file resta
@@ -20,8 +28,10 @@ Ogni codice vale una volta sola: lo garantisce wgm.
 """
 
 import base64
+import hmac
 import html
 import io
+import json
 import os
 import re
 import secrets
@@ -52,6 +62,10 @@ FULL_MARK = "### wgm: variante full tunnel ###"
 TOKEN_RE = re.compile(r"[A-Z2-9]{26}")
 FORMATS = ("ios", "macos", "conf", "qr")
 MAX_BODY = 2048
+API_PORT = int(os.environ.get("WGM_API_PORT", "8098"))
+API_SECRET_FILE = os.environ.get("WGM_API_SECRET_FILE", "/etc/wgm/api.secret")
+API_INVITE_MINUTES = 15
+NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 DL_TTL = 300
 DL_MAX = 3
 
@@ -339,9 +353,81 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(303, "text/plain; charset=utf-8", "", [("Location", f"/dl/{did}")])
 
 
+class ApiHandler(BaseHTTPRequestHandler):
+    """API interna: crea inviti per conto di programmi fidati (bot Discord)."""
+    server_version = "wgm-api"
+    sys_version = ""
+    secret = b""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/api/invite":
+            return self.reply(404, {"error": "not found"})
+        auth = self.headers.get("Authorization", "")
+        given = auth[7:].strip().encode() if auth.startswith("Bearer ") else b""
+        if not self.secret or not hmac.compare_digest(given, self.secret):
+            syslog.syslog(syslog.LOG_WARNING, f"api: autorizzazione rifiutata da {self.client_address[0]}")
+            time.sleep(1)
+            return self.reply(401, {"error": "unauthorized"})
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = -1
+        if not 0 < n <= 512:
+            return self.reply(400, {"error": "bad request"})
+        try:
+            name = json.loads(self.rfile.read(n)).get("name", "")
+        except (ValueError, AttributeError):
+            name = ""
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            return self.reply(400, {"error": "nome non valido"})
+        try:
+            r = subprocess.run(
+                ["sudo", "-n", BIN, "invite-link", name, str(API_INVITE_MINUTES)],
+                capture_output=True, text=True, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return self.reply(502, {"error": "timeout"})
+        url = r.stdout.strip()
+        if r.returncode != 0 or not url.startswith("https://"):
+            err = (r.stderr.strip().splitlines() or ["errore"])[-1].removeprefix("Errore: ")
+            return self.reply(502, {"error": err[:200]})
+        syslog.syslog(syslog.LOG_INFO, f"api: invito creato per {name}")
+        return self.reply(200, {"url": url, "minutes": API_INVITE_MINUTES})
+
+
+def start_api():
+    try:
+        with open(API_SECRET_FILE, "rb") as f:
+            secret = f.read().strip()
+    except OSError:
+        return  # niente segreto: API spenta
+    if len(secret) < 32:
+        syslog.syslog(syslog.LOG_ERR, "api: segreto troppo corto (min 32 caratteri), API spenta")
+        return
+    ApiHandler.secret = secret
+    api = ThreadingHTTPServer((LISTEN, API_PORT), ApiHandler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+
+
 def main():
     syslog.openlog("wgm-web", 0, syslog.LOG_AUTH)
     ThreadingHTTPServer.daemon_threads = True
+    start_api()
     srv = ThreadingHTTPServer((LISTEN, PORT), Handler)
     srv.serve_forever()
 
