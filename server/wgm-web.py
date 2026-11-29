@@ -6,6 +6,12 @@ e gli inoltra le richieste. Rotte:
 
     GET  /, /app.js, /style.css   la pagina (file in WGM_WEB_ROOT)
     POST /redeem                  token=CODICE&format=ios|macos|conf|qr
+    GET  /dl/ID                   il file pronto (vedi sotto)
+
+Dopo il riscatto il file non viene restituito subito: si risponde con un
+redirect a /dl/ID, con ID casuale. Serve all'iPhone: quando l'utente tocca
+"Consenti", iOS riscarica il profilo con una GET, senza codice. Il file resta
+in memoria al massimo DL_TTL secondi e per DL_MAX scaricamenti, poi sparisce.
 
 Il codice arriva nel corpo della richiesta (nel link sta dopo il #, che il
 browser non invia mai al server), quindi non finisce in nessun log. Il servizio
@@ -17,8 +23,10 @@ import base64
 import html
 import os
 import re
+import secrets
 import subprocess
 import syslog
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +47,34 @@ FILE_NAME = re.sub(r"[^A-Za-z0-9_-]", "", TUNNEL).lower() or "wireguard"
 TOKEN_RE = re.compile(r"[A-Z2-9]{26}")
 FORMATS = ("ios", "macos", "conf", "qr")
 MAX_BODY = 2048
+DL_TTL = 300
+DL_MAX = 3
+
+_downloads = {}  # id -> [scadenza, content-type, dati, header extra, scaricamenti rimasti]
+_dl_lock = threading.Lock()
+
+
+def dl_put(ctype, data, headers):
+    did = secrets.token_urlsafe(24)
+    with _dl_lock:
+        now = time.time()
+        for k in [k for k, v in _downloads.items() if v[0] < now]:
+            del _downloads[k]
+        _downloads[did] = [now + DL_TTL, ctype, data, headers, DL_MAX]
+    return did
+
+
+def dl_get(did, consume):
+    with _dl_lock:
+        item = _downloads.get(did)
+        if not item or item[0] < time.time():
+            _downloads.pop(did, None)
+            return None
+        if consume:
+            item[4] -= 1
+            if item[4] <= 0:
+                del _downloads[did]
+        return item[1], item[2], item[3]
 
 
 def esc(s):
@@ -143,6 +179,12 @@ pagina appena hai finito. Il link non funziona piu', quindi ricaricare non serve
 """)
 
 
+NOT_FOUND_PAGE = page("Pagina non trovata", """
+<h1>Pagina non trovata</h1>
+<p>Se stavi installando la VPN, il file non e' piu' disponibile (resta pronto
+solo per pochi minuti): chiedi un nuovo invito.</p>
+""")
+
 ERROR_PAGE = page("Link non valido", """
 <h1>Link non valido o scaduto</h1>
 <p>Ogni link funziona <b>una volta sola</b> e scade dopo pochi minuti.
@@ -162,6 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         xff = self.headers.get("X-Forwarded-For", "")
         return xff.split(",")[-1].strip() or self.client_address[0]
 
+    head_only = False
+
     def send(self, code, ctype, body, headers=()):
         data = body.encode() if isinstance(body, str) else body
         self.send_response(code)
@@ -171,12 +215,23 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if not self.head_only:
+            self.wfile.write(data)
+
+    def do_HEAD(self):
+        self.head_only = True
+        self.do_GET()
 
     def do_GET(self):
-        item = STATIC.get(self.path.split("?", 1)[0])
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/dl/"):
+            got = dl_get(path[4:], consume=not self.head_only)
+            if not got:
+                return self.send(404, "text/html; charset=utf-8", NOT_FOUND_PAGE)
+            return self.send(200, got[0], got[1], got[2])
+        item = STATIC.get(path)
         if not item:
-            return self.send(404, "text/plain; charset=utf-8", "not found\n")
+            return self.send(404, "text/html; charset=utf-8", NOT_FOUND_PAGE)
         try:
             with open(os.path.join(ROOT, item[0]), "rb") as f:
                 data = f.read()
@@ -219,17 +274,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, "text/html; charset=utf-8", ERROR_PAGE)
 
         syslog.syslog(syslog.LOG_INFO, f"invito riscattato da {ip} (formato {fmt})")
+        if fmt == "qr":
+            return self.send(200, "text/html; charset=utf-8", qr_page(conf))
         if fmt in ("ios", "macos"):
-            return self.send(
-                200, "application/x-apple-aspen-config", mobileconfig(conf, fmt),
+            did = dl_put(
+                "application/x-apple-aspen-config", mobileconfig(conf, fmt).encode(),
                 [("Content-Disposition", f'attachment; filename="{TUNNEL}.mobileconfig"')],
             )
-        if fmt == "conf":
-            return self.send(
-                200, "application/octet-stream", conf,
+        else:
+            did = dl_put(
+                "application/octet-stream", conf.encode(),
                 [("Content-Disposition", f'attachment; filename="{FILE_NAME}.conf"')],
             )
-        return self.send(200, "text/html; charset=utf-8", qr_page(conf))
+        # 303: il browser segue il redirect con una GET (il codice resta nel POST)
+        return self.send(303, "text/plain; charset=utf-8", "", [("Location", f"/dl/{did}")])
 
 
 def main():
