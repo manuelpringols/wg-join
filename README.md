@@ -2,12 +2,22 @@
 
 Script per entrare in una VPN WireGuard gestita con `wgm`, usando un invito monouso.
 
-Chi gestisce il server lancia `sudo wgm invite NOME` e ti manda:
+Chi gestisce il server lancia `sudo wgm invite NOME` e ti manda un **link**
+(`https://.../#CODICE`): aprilo dal browser del dispositivo che deve entrare nella VPN
+e segui la pagina. Funziona una volta sola e scade dopo pochi minuti.
 
-- il **comando** da incollare (contiene indirizzo del server, codice e impronta del server);
-- la **password dell'utente `wg`**, meglio su un canale diverso dal comando.
+- **iPhone / iPad / Mac**: la pagina scarica un profilo di configurazione che aggiunge il tunnel all'app WireGuard.
+- **Android / Windows / Linux**: scarica il file `.conf` da importare nell'app.
+- **QR code**: per aggiungere un telefono inquadrando lo schermo di un computer.
 
-## macOS / Linux
+La pagina e il servizio che la fa funzionare stanno in `server/` e si installano sul
+server con `sudo wgm web-setup NOME.DOMINIO`.
+
+## Da terminale (alternativa al link)
+
+Serve anche la **password dell'utente `wg`**, oltre al comando stampato da `wgm invite`.
+
+### macOS / Linux
 
 Nel Terminale:
 
@@ -15,10 +25,10 @@ Nel Terminale:
 curl -fsSL https://raw.githubusercontent.com/manuelpringols/wg-join/main/join.sh | bash -s -- SERVER CODICE IMPRONTA
 ```
 
-- **macOS**: serve l'app WireGuard dell'App Store; lo script apre la configurazione nell'app, tu confermi.
+- **macOS**: serve l'app WireGuard dell'App Store; lo script apre un profilo di configurazione, tu lo installi da Impostazioni di Sistema.
 - **Linux**: importa in NetworkManager se c'e', altrimenti installa un tunnel `wg-quick` (serve sudo).
 
-## Windows
+### Windows
 
 In PowerShell **aperto come amministratore**:
 
@@ -28,14 +38,17 @@ In PowerShell **aperto come amministratore**:
 
 Se WireGuard manca, propone di installarlo con winget.
 
-## Telefono (iPhone / Android)
+### Telefono (iPhone / Android)
 
 Sul telefono non c'e' ssh: lancia il comando macOS/Linux da un computer aggiungendo `--qr`
 (serve `qrencode`), poi inquadra il QR con l'app WireGuard (+ > Crea da codice QR).
 
 ## Sicurezza
 
-- Gli script non contengono segreti ne' l'indirizzo del server: arriva tutto dall'invito.
+- Niente segreti nel repo: indirizzo del server e codice arrivano dall'invito.
+- Nel link il codice sta dopo il `#`, che il browser non invia mai al server: non finisce nei log.
+  La pagina lo spedisce solo nel corpo della richiesta HTTPS quando premi il pulsante.
+- Il codice e' casuale a ~128 bit, monouso e con scadenza; fail2ban banna chi prova codici a caso.
 - L'impronta SSH del server viene verificata prima di inviare la password, quindi un
   server impostore non riceve ne' password ne' codice.
 - Tutti i controlli locali avvengono prima di usare il codice: se manca qualcosa il codice resta valido.

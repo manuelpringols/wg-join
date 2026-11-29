@@ -7,14 +7,14 @@
 #     | bash -s -- SERVER CODICE IMPRONTA [--nome NOME] [--qr]
 #
 #   SERVER     indirizzo del server
-#   CODICE     codice monouso dell'invito (es. ABCD-EFGH)
+#   CODICE     codice monouso dell'invito (es. 7KQ3...)
 #   IMPRONTA   impronta SSH ed25519 del server (SHA256:...): garantisce di
 #              parlare col server giusto prima di inviargli la password
 #   --nome     nome del tunnel su questo dispositivo (default: netserver)
 #   --qr       non importa niente qui: mostra la configurazione come QR code
 #              da inquadrare con l'app WireGuard del telefono
 #
-# macOS: importa nell'app WireGuard. Linux: NetworkManager se c'e', altrimenti
+# macOS: installa un profilo di configurazione per l'app WireGuard. Linux: NetworkManager se c'e', altrimenti
 # wg-quick. Windows: usa join.ps1.
 #
 # Lo script non contiene segreti: il server rilascia la configurazione solo con
@@ -53,7 +53,7 @@ done
 
 [[ -n $SERVER && -n $CODE && -n $FP ]] || usage
 [[ $SERVER =~ ^[A-Za-z0-9.-]+$ ]]               || die "indirizzo del server non valido: $SERVER"
-[[ $CODE =~ ^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$ ]] || die "codice non valido: $CODE"
+[[ $CODE =~ ^[A-Za-z0-9-]{8,40}$ ]] || die "codice non valido: $CODE"
 [[ $FP =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]         || die "impronta del server non valida: $FP"
 [[ $NAME =~ ^[A-Za-z0-9_-]{1,15}$ ]]            || die "nome del tunnel non valido (max 15 tra lettere, numeri, - e _)"
 
@@ -176,11 +176,51 @@ case $MODE in
     ;;
 
   macos)
-    info "Apro la configurazione nell'app WireGuard"
-    open -a WireGuard "$CONF" || save_fallback
+    # L'app WireGuard per macOS non apre i file .conf: si installa un profilo
+    # di configurazione (formato MOBILECONFIG.md di wireguard-apple).
+    PROFILE="$TMP/$NAME.mobileconfig"
+    remote=$(awk -F' *= *' '/^Endpoint/ { print $2; exit }' "$CONF")
+    xml_conf=$(sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$CONF")
+    u1=$(uuidgen) u2=$(uuidgen)
+    cat >"$PROFILE" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadDisplayName</key><string>$NAME (WireGuard)</string>
+	<key>PayloadType</key><string>Configuration</string>
+	<key>PayloadVersion</key><integer>1</integer>
+	<key>PayloadIdentifier</key><string>it.wgm.$NAME</string>
+	<key>PayloadUUID</key><string>$u1</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadDisplayName</key><string>VPN</string>
+			<key>PayloadType</key><string>com.apple.vpn.managed</string>
+			<key>PayloadVersion</key><integer>1</integer>
+			<key>PayloadIdentifier</key><string>it.wgm.$NAME.tunnel</string>
+			<key>PayloadUUID</key><string>$u2</string>
+			<key>UserDefinedName</key><string>$NAME</string>
+			<key>VPNType</key><string>VPN</string>
+			<key>VPNSubType</key><string>com.wireguard.macos</string>
+			<key>VendorConfig</key>
+			<dict><key>WgQuickConfig</key><string>$xml_conf</string></dict>
+			<key>VPN</key>
+			<dict>
+				<key>RemoteAddress</key><string>${remote:-$SERVER}</string>
+				<key>AuthenticationMethod</key><string>Password</string>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
+EOF
+    info "Apro il profilo di configurazione"
+    open "$PROFILE" || save_fallback
     echo
-    echo "In WireGuard conferma l'importazione (se macOS chiede di aggiungere una"
-    echo "configurazione VPN, scegli Consenti), poi attiva il tunnel '$NAME'."
+    echo "Ora vai in Impostazioni di Sistema > Generali > Gestione dispositivi (sui macOS"
+    echo "meno recenti: Privacy e sicurezza > Profili), seleziona '$NAME (WireGuard)' e premi"
+    echo "Installa. Poi apri l'app WireGuard e attiva il tunnel '$NAME'."
     r=$(ask_tty "Il tunnel '$NAME' compare in WireGuard? [S/n] ")
     case $r in n|N|no|NO) save_fallback ;; esac
     ask_tty "Attivalo e premi Invio per provarlo... " >/dev/null

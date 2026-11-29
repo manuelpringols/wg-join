@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Invito VPN</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Entra nella VPN</h1>
+
+  <noscript><p class="warn">Questa pagina ha bisogno di JavaScript.</p></noscript>
+
+  <section id="missing" hidden>
+    <p class="warn">Link incompleto: apri il link completo che hai ricevuto
+    (la parte dopo il <b>#</b> e' il tuo codice).</p>
+  </section>
+
+  <section id="invite" hidden>
+    <p>Il link funziona <b>una volta sola</b> e scade dopo pochi minuti:
+    aprilo sul dispositivo che deve entrare nella VPN.</p>
+
+    <h2>1. Installa l'app WireGuard</h2>
+    <p><a id="store" href="https://www.wireguard.com/install/" target="_blank" rel="noopener">Scarica WireGuard</a>
+    (se ce l'hai gia', salta questo passo).</p>
+
+    <h2>2. Aggiungi la VPN</h2>
+    <form id="form" method="post" action="/redeem">
+      <input type="hidden" name="token" id="token">
+      <button class="primary" id="main" type="submit" name="format" value="conf">Aggiungi a WireGuard</button>
+      <p class="hint" id="hint"></p>
+
+      <details id="other">
+        <summary>Un altro dispositivo?</summary>
+        <div class="choices">
+          <button type="submit" name="format" value="ios">iPhone / iPad</button>
+          <button type="submit" name="format" value="macos">Mac</button>
+          <button type="submit" name="format" value="conf">Android, Windows, Linux (file .conf)</button>
+          <button type="submit" name="format" value="qr">Mostra un QR code da inquadrare con il telefono</button>
+        </div>
+      </details>
+    </form>
+
+    <section id="after" hidden>
+      <h2>3. Completa sul dispositivo</h2>
+      <p id="after-text"></p>
+      <p class="small">Il link ora e' usato: se qualcosa e' andato storto chiedi un nuovo invito.</p>
+    </section>
+  </section>
+</main>
+</body>
+</html>

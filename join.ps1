@@ -6,7 +6,7 @@
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/manuelpringols/wg-join/main/join.ps1))) SERVER CODICE IMPRONTA
 #
 #   SERVER     indirizzo del server
-#   CODICE     codice monouso dell'invito (es. ABCD-EFGH)
+#   CODICE     codice monouso dell'invito (es. 7KQ3...)
 #   IMPRONTA   impronta SSH ed25519 del server (SHA256:...): garantisce di
 #              parlare col server giusto prima di inviargli la password
 #   -Name      nome del tunnel su questo PC (default: netserver)
@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Continue'
 function Info($msg) { Write-Host "==> $msg" }
 
 if ($Server -notmatch '^[A-Za-z0-9.-]+$')                { throw "indirizzo del server non valido: $Server" }
-if ($Code -notmatch '^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$')  { throw "codice non valido: $Code" }
+if ($Code -notmatch '^[A-Za-z0-9-]{8,40}$')  { throw "codice non valido: $Code" }
 if ($Fingerprint -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$') { throw "impronta del server non valida: $Fingerprint" }
 if ($Name -notmatch '^[A-Za-z0-9_-]{1,32}$')             { throw "nome del tunnel non valido (lettere, numeri, - e _)" }
 
